@@ -66,7 +66,7 @@ impl<S: StateReader> CachedState<S> {
             assert_eq!(value, local_contract_cache_updates.contains_key(&key));
         }
         let mut cache = self.cache.borrow_mut();
-        cache.writes.extend(write_updates);
+        cache.writes.extend_public(write_updates);
         self.class_hash_to_class.get_mut().extend(local_contract_cache_updates);
     }
 
@@ -129,54 +129,50 @@ impl<S: StateReader> StateReader for CachedState<S> {
     ) -> StateResult<Felt> {
         let mut cache = self.cache.borrow_mut();
 
-        if cache.get_storage_at(contract_address, key).is_none() {
-            let storage_value = self.state.get_storage_at(contract_address, key)?;
-            cache.set_storage_initial_value(contract_address, key, storage_value);
+        if let Some(value) = cache.get_storage_at(contract_address, key) {
+            return Ok(*value);
         }
 
-        let value = cache.get_storage_at(contract_address, key).unwrap_or_else(|| {
-            panic!("Cannot retrieve '{contract_address:?}' and '{key:?}' from the cache.")
-        });
-        Ok(*value)
+        let value = self.state.get_storage_at(contract_address, key)?;
+        cache.set_storage_initial_value(contract_address, key, value);
+        Ok(value)
     }
 
     fn get_storage_many(&self, keys: &[(ContractAddress, StorageKey)]) -> StateResult<Vec<Felt>> {
-        let mut values = vec![None; keys.len()];
-        let mut misses = Vec::new();
+        let mut values = vec![Felt::ZERO; keys.len()];
+        let mut missing_indices = Vec::new();
+        let mut missing_keys = Vec::new();
         {
             let cache = self.cache.borrow();
             for (index, (contract_address, key)) in keys.iter().copied().enumerate() {
                 if let Some(value) = cache.get_storage_at(contract_address, key) {
-                    values[index] = Some(*value);
+                    values[index] = *value;
                 } else {
-                    misses.push((index, contract_address, key));
+                    missing_indices.push(index);
+                    missing_keys.push((contract_address, key));
                 }
             }
         }
 
-        if !misses.is_empty() {
-            let missing_keys = misses
-                .iter()
-                .map(|(_, contract_address, key)| (*contract_address, *key))
-                .collect::<Vec<_>>();
+        if !missing_keys.is_empty() {
             let missing_values = self.state.get_storage_many(&missing_keys)?;
+            // Validate before installing any initial reads or returning the zero placeholders.
             assert_eq!(
                 missing_values.len(),
-                misses.len(),
+                missing_keys.len(),
                 "StateReader bulk result length mismatch"
             );
 
             let mut cache = self.cache.borrow_mut();
-            for ((index, contract_address, key), value) in misses.into_iter().zip(missing_values) {
+            for ((index, (contract_address, key)), value) in
+                missing_indices.into_iter().zip(missing_keys).zip(missing_values)
+            {
                 cache.set_storage_initial_value(contract_address, key, value);
-                values[index] = Some(value);
+                values[index] = value;
             }
         }
 
-        Ok(values
-            .into_iter()
-            .map(|value| value.expect("Every bulk storage read must be populated"))
-            .collect())
+        Ok(values)
     }
 
     fn get_nonce_at(&self, contract_address: ContractAddress) -> StateResult<Nonce> {
@@ -331,7 +327,7 @@ impl Default for CachedState<crate::test_utils::dict_state_reader::DictStateRead
 #[cfg(feature = "reexecution")]
 impl<S: StateReader> CachedState<S> {
     pub fn get_initial_reads(&self) -> StateResult<StateMaps> {
-        Ok(self.cache.borrow().initial_reads.clone())
+        Ok(self.cache.borrow().initial_reads.clone().into_public())
     }
 }
 
@@ -408,6 +404,16 @@ mod storage_map_serializer {
 }
 
 impl StateMaps {
+    #[cfg(not(feature = "fast_storage_hash"))]
+    fn extend_public(&mut self, other: &Self) {
+        self.extend(other);
+    }
+
+    #[cfg(not(feature = "fast_storage_hash"))]
+    pub(crate) fn into_public(self) -> Self {
+        self
+    }
+
     pub fn extend(&mut self, other: &Self) {
         self.nonces.extend(&other.nonces);
         self.class_hashes.extend(&other.class_hashes);
@@ -469,17 +475,102 @@ impl StateMaps {
     }
 }
 
-/// Caches read and write requests.
-/// The tracked changes are needed for block state commitment.
+#[cfg(not(feature = "fast_storage_hash"))]
+pub(crate) type CachedStateMaps = StateMaps;
 
+/// Keep the experimental hasher private: exported state and proving interfaces retain std maps.
+#[cfg(feature = "fast_storage_hash")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CachedStateMaps {
+    pub(crate) nonces: HashMap<ContractAddress, Nonce>,
+    pub(crate) class_hashes: HashMap<ContractAddress, ClassHash>,
+    pub(crate) storage: HashMap<StorageEntry, Felt, ahash::RandomState>,
+    pub(crate) compiled_class_hashes: HashMap<ClassHash, CompiledClassHash>,
+    pub(crate) declared_contracts: HashMap<ClassHash, bool>,
+}
+
+#[cfg(feature = "fast_storage_hash")]
+impl From<StateMaps> for CachedStateMaps {
+    fn from(state: StateMaps) -> Self {
+        Self {
+            nonces: state.nonces,
+            class_hashes: state.class_hashes,
+            storage: state.storage.into_iter().collect(),
+            compiled_class_hashes: state.compiled_class_hashes,
+            declared_contracts: state.declared_contracts,
+        }
+    }
+}
+
+#[cfg(feature = "fast_storage_hash")]
+impl CachedStateMaps {
+    fn extend_public(&mut self, other: &StateMaps) {
+        self.nonces.extend(&other.nonces);
+        self.class_hashes.extend(&other.class_hashes);
+        self.storage.extend(&other.storage);
+        self.compiled_class_hashes.extend(&other.compiled_class_hashes);
+        self.declared_contracts.extend(&other.declared_contracts);
+    }
+
+    fn extend(&mut self, other: &Self) {
+        self.nonces.extend(&other.nonces);
+        self.class_hashes.extend(&other.class_hashes);
+        self.storage.extend(&other.storage);
+        self.compiled_class_hashes.extend(&other.compiled_class_hashes);
+        self.declared_contracts.extend(&other.declared_contracts);
+    }
+
+    fn get_contract_addresses(&self) -> HashSet<ContractAddress> {
+        let mut addresses: HashSet<_> = self.storage.keys().map(|slot| slot.0).collect();
+        addresses.extend(self.nonces.keys());
+        addresses.extend(self.class_hashes.keys());
+        addresses
+    }
+
+    fn diff(&self, initial: &Self) -> StateMaps {
+        StateMaps {
+            nonces: strict_subtract_mappings(&self.nonces, &initial.nonces),
+            class_hashes: strict_subtract_mappings(&self.class_hashes, &initial.class_hashes),
+            storage: self
+                .storage
+                .iter()
+                .filter(|(key, value)| {
+                    initial.storage.get(key).expect(crate::utils::STRICT_SUBTRACT_MAPPING_ERROR)
+                        != *value
+                })
+                .map(|(&key, &value)| (key, value))
+                .collect(),
+            compiled_class_hashes: strict_subtract_mappings(
+                &self.compiled_class_hashes,
+                &initial.compiled_class_hashes,
+            ),
+            declared_contracts: subtract_mappings(
+                &self.declared_contracts,
+                &initial.declared_contracts,
+            ),
+        }
+    }
+
+    pub(crate) fn into_public(self) -> StateMaps {
+        StateMaps {
+            nonces: self.nonces,
+            class_hashes: self.class_hashes,
+            storage: self.storage.into_iter().collect(),
+            compiled_class_hashes: self.compiled_class_hashes,
+            declared_contracts: self.declared_contracts,
+        }
+    }
+}
+
+/// Caches read and write requests, including the changes needed for block state commitment.
 // Invariant: keys cannot be deleted from fields (only used internally by the cached state).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StateCache {
     // Reader's cached information; initial values, read before any write operation (per cell).
-    pub(crate) initial_reads: StateMaps,
+    pub(crate) initial_reads: CachedStateMaps,
 
     // Writer's cached information.
-    pub(crate) writes: StateMaps,
+    pub(crate) writes: CachedStateMaps,
 }
 
 impl StateCache {
@@ -534,7 +625,7 @@ impl StateCache {
     pub fn extended_state_diff(&self) -> StateMaps {
         let mut reads = self.initial_reads.clone();
         reads.extend(&self.writes);
-        reads
+        reads.into_public()
     }
 
     fn declare_contract(&mut self, class_hash: ClassHash) {
@@ -701,7 +792,8 @@ impl<U: UpdatableState> TransactionalState<'_, U> {
     pub fn commit(self) {
         let state = self.state.0;
         let child_cache = self.cache.into_inner();
-        state.apply_writes(&child_cache.writes, &self.class_hash_to_class.into_inner())
+        state
+            .apply_writes(&child_cache.writes.into_public(), &self.class_hash_to_class.into_inner())
     }
 }
 
@@ -852,9 +944,9 @@ impl AllocatedKeys {
     }
 
     /// Collects entries that turn zero -> nonzero.
-    pub fn from_storage_diff(
-        updated_storage: &HashMap<StorageEntry, Felt>,
-        base_storage: &HashMap<StorageEntry, Felt>,
+    pub fn from_storage_diff<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
+        updated_storage: &HashMap<StorageEntry, Felt, S1>,
+        base_storage: &HashMap<StorageEntry, Felt, S2>,
     ) -> Self {
         Self(
             updated_storage

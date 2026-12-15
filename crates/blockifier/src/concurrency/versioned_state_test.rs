@@ -9,8 +9,8 @@ use rstest::{fixture, rstest};
 use starknet_api::abi::abi_utils::{get_fee_token_var_address, get_storage_var_address};
 use starknet_api::contract_class::compiled_class_hash::HashVersion;
 use starknet_api::core::{ClassHash, ContractAddress};
-use starknet_api::test_utils::deploy_account::executable_deploy_account_tx;
 use starknet_api::test_utils::DEFAULT_STRK_L1_GAS_PRICE;
+use starknet_api::test_utils::deploy_account::executable_deploy_account_tx;
 use starknet_api::transaction::fields::ValidResourceBounds;
 use starknet_api::{
     calldata,
@@ -23,6 +23,7 @@ use starknet_api::{
     storage_key,
 };
 
+use crate::concurrency::TxIndex;
 use crate::concurrency::test_utils::{
     class_hash,
     contract_address,
@@ -33,7 +34,6 @@ use crate::concurrency::versioned_state::{
     ThreadSafeVersionedState,
     VersionedStateProxy,
 };
-use crate::concurrency::TxIndex;
 use crate::context::BlockContext;
 use crate::state::cached_state::{
     CachedState,
@@ -43,10 +43,10 @@ use crate::state::cached_state::{
 };
 use crate::state::errors::StateError;
 use crate::state::state_api::{State, StateReader, UpdatableState};
+use crate::test_utils::BALANCE;
 use crate::test_utils::contracts::{FeatureContractData, FeatureContractTrait};
 use crate::test_utils::dict_state_reader::DictStateReader;
 use crate::test_utils::initial_test_state::test_state;
-use crate::test_utils::BALANCE;
 use crate::transaction::account_transaction::AccountTransaction;
 use crate::transaction::objects::{HasRelatedFeeType, TransactionInfoCreator};
 use crate::transaction::test_utils::{default_all_resource_bounds, l1_resource_bounds};
@@ -380,7 +380,7 @@ fn test_validate_reads(
     assert!(
         safe_versioned_state
             .pin_version(1)
-            .validate_reads(&transactional_state.cache.borrow().initial_reads)
+            .validate_reads(&transactional_state.cache.borrow().initial_reads.clone().into_public())
             .unwrap()
     );
 }
@@ -488,7 +488,7 @@ fn test_apply_writes(
     assert_eq!(transactional_states[0].class_hash_to_class.borrow().len(), 1);
 
     safe_versioned_state.pin_version(0).apply_writes(
-        &transactional_states[0].cache.borrow().writes,
+        &transactional_states[0].cache.borrow().writes.clone().into_public(),
         &transactional_states[0].class_hash_to_class.borrow().clone(),
     );
     assert!(transactional_states[1].get_class_hash_at(contract_address).unwrap() == class_hash_0);
@@ -516,7 +516,7 @@ fn test_apply_writes_reexecute_scenario(
     assert!(transactional_states[1].get_class_hash_at(contract_address).unwrap() == class_hash);
 
     safe_versioned_state.pin_version(0).apply_writes(
-        &transactional_states[0].cache.borrow().writes,
+        &transactional_states[0].cache.borrow().writes.clone().into_public(),
         &transactional_states[0].class_hash_to_class.borrow().clone(),
     );
     // Although transaction 0 wrote to the shared state, version 1 needs to be re-executed to see
@@ -563,15 +563,21 @@ fn test_delete_writes(
                 feature_contract.get_runnable_class(),
             )
             .unwrap();
-        safe_versioned_state
-            .pin_version(i)
-            .apply_writes(&tx_state.cache.borrow().writes, &tx_state.class_hash_to_class.borrow());
+        safe_versioned_state.pin_version(i).apply_writes(
+            &tx_state.cache.borrow().writes.clone().into_public(),
+            &tx_state.class_hash_to_class.borrow(),
+        );
     }
 
     safe_versioned_state
         .pin_version(tx_index_to_delete_writes)
         .delete_writes(
-            &transactional_states[tx_index_to_delete_writes].cache.borrow().writes,
+            &transactional_states[tx_index_to_delete_writes]
+                .cache
+                .borrow()
+                .writes
+                .clone()
+                .into_public(),
             &transactional_states[tx_index_to_delete_writes].class_hash_to_class.borrow(),
         )
         .unwrap();
@@ -692,7 +698,7 @@ fn test_versioned_proxy_state_flow(
     for (i, transactional_state) in transactional_states.iter_mut().enumerate() {
         safe_versioned_state.0.lock().unwrap().apply_writes(
             i,
-            &transactional_state.cache.borrow().writes,
+            &transactional_state.cache.borrow().writes.clone().into_public(),
             &transactional_state.class_hash_to_class.borrow().clone(),
         );
     }
