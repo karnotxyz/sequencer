@@ -41,6 +41,52 @@ impl CommittedDataFlatValue {
         flat: &[Self],
         batch: bool,
     ) -> Result<(Vec<Felt>, ExecutionResources), CommittedDataError> {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !(64..=1024).contains(&keys.len())
+            || !*ENABLED.get_or_init(|| {
+                cfg!(test) || std::env::var("MADARA_PM_PRICE_PLAN").as_deref() == Ok("1")
+            })
+        {
+            return Self::price_uncached(keys, flat, batch);
+        }
+        // The caller has already read the live publication. Reuse only the
+        // resource calculation, after comparing every input in order, including
+        // duplicates, values and each bit of authenticated geometry. Gas and
+        // witness accounting remain per invocation in read_values_shared.
+        struct Quote {
+            keys: Box<[Felt]>,
+            rows: Box<[CommittedDataFlatValue]>,
+            resources: ExecutionResources,
+        }
+        thread_local! {
+            static QUOTES: std::cell::RefCell<Vec<Quote>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        QUOTES.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some(entry) =
+                cache.iter().find(|q| q.keys.as_ref() == keys && q.rows.as_ref() == flat)
+            {
+                let mut values = Vec::with_capacity(keys.len() + usize::from(batch));
+                if batch {
+                    values.push(Felt::from(keys.len()));
+                }
+                values.extend(flat.iter().map(|row| row.value));
+                return Ok((values, entry.resources.clone()));
+            }
+            let priced = Self::price_uncached(keys, flat, batch)?;
+            if cache.len() == 12 {
+                cache.remove(0);
+            }
+            cache.push(Quote { keys: keys.into(), rows: flat.into(), resources: priced.1.clone() });
+            Ok(priced)
+        })
+    }
+
+    fn price_uncached(
+        keys: &[Felt],
+        flat: &[Self],
+        batch: bool,
+    ) -> Result<(Vec<Felt>, ExecutionResources), CommittedDataError> {
         let invalid = || CommittedDataError::InvalidWitness;
         if keys.is_empty() || keys.len() != flat.len() {
             return Err(invalid());
@@ -191,6 +237,41 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn repeated_price_plan_matches_live_values_paths_and_duplicate_validation() {
+        let entries: Vec<_> = (1u64..=128).map(|i| (Felt::from(i), Felt::from(2 * i))).collect();
+        let tree = CommittedDataSet::new(entries).unwrap();
+        let mut keys: Vec<_> = (1u64..=96).map(Felt::from).collect();
+        keys.push(keys[0]);
+        let mut flat = rows(&tree, &keys);
+        let check = |ks: &[Felt], rows: &[CommittedDataFlatValue], batch| {
+            let expected = CommittedDataFlatValue::price_uncached(ks, rows, batch);
+            let actual = CommittedDataFlatValue::priced_values(ks, rows, batch);
+            match (expected, actual) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b),
+                (
+                    Err(CommittedDataError::InvalidWitness),
+                    Err(CommittedDataError::InvalidWitness),
+                ) => {}
+                _ => panic!("price plan changed validation"),
+            }
+        };
+        check(&keys, &flat, true);
+        check(&keys, &flat, true);
+        check(&keys, &flat, false);
+        flat[42].value = Felt::from(197u64);
+        check(&keys, &flat, true);
+        flat[42].path[0].0 = 251;
+        check(&keys, &flat, true);
+        let mut flat = rows(&tree, &keys);
+        flat[0].value = Felt::ONE;
+        check(&keys, &flat, true);
+        flat[0] = flat.last().unwrap().clone();
+        keys.swap(0, 1);
+        check(&keys, &flat, true);
+        check(&keys, &flat[..96], true);
     }
 
     #[test]

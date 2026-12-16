@@ -29,7 +29,7 @@ use thiserror::Error;
 
 use crate::blockifier_versioned_constants::{GasCosts, VersionedConstants};
 use crate::execution::common_hints::{ExecutionMode, HintExecutionResult};
-use crate::execution::contract_class::TrackedResource;
+use crate::execution::contract_class::{CompiledClassV1, ContractClassV1Inner, TrackedResource};
 use crate::execution::entry_point::{
     CallEntryPoint,
     CallType,
@@ -271,6 +271,7 @@ pub struct SyscallHintProcessor<'a> {
 
     // Additional fields.
     hints: &'a HashMap<String, Hint>,
+    program_class: Option<&'a CompiledClassV1>,
 }
 
 impl<'a> SyscallHintProcessor<'a> {
@@ -287,11 +288,21 @@ impl<'a> SyscallHintProcessor<'a> {
             read_only_segments,
             syscall_ptr: initial_syscall_ptr,
             hints,
+            program_class: None,
             execution_info_ptr: None,
             secp256k1_hint_processor: SecpHintProcessor::new(),
             secp256r1_hint_processor: SecpHintProcessor::new(),
             sha256_segment_end_ptr: None,
             secp_points_segment_base: None,
+        }
+    }
+
+    pub(crate) fn bind_program(&mut self, class: &'a CompiledClassV1) {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *ENABLED.get_or_init(|| std::env::var("MADARA_PM_VM_HINTS").as_deref() == Ok("1"))
+            && std::ptr::eq(self.hints, &class.hints)
+        {
+            self.program_class = Some(class);
         }
     }
 
@@ -797,6 +808,41 @@ impl ResourceTracker for SyscallHintProcessor<'_> {
 }
 
 impl HintProcessorLogic for SyscallHintProcessor<'_> {
+    fn compiled_hints(
+        &self,
+        program: &cairo_vm::types::program::Program,
+    ) -> Option<cairo_vm::hint_processor::hint_processor_definition::CompiledHints> {
+        use cairo_vm::hint_processor::hint_processor_definition::CompiledHints;
+        type Entry = (std::sync::Weak<ContractClassV1Inner>, CompiledHints);
+        thread_local! {
+            static TABLES: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        // compile_hint only clones this class's immutable Hint by code. A weak
+        // class identity pins the allocation, and also prevents in-place changes
+        // via Arc::get_mut. Never cache a VM, syscall result or state read.
+        let class = self.program_class?;
+        let data = &program.shared_program_data;
+        if !Arc::ptr_eq(data, &class.program.shared_program_data)
+            || !(64..=8192).contains(&data.hints_collection.hints.len())
+        {
+            return None;
+        }
+        TABLES.with(|tables| {
+            let mut tables = tables.try_borrow_mut().ok()?;
+            if let Some((_, row)) = tables.iter().find(|(source, _)| std::ptr::eq(source.as_ptr(), Arc::as_ptr(&class.0))) {
+                return Some(row.clone());
+            }
+            tables.retain(|(source, _)| source.strong_count() != 0);
+            if tables.len() >= 8 {
+                return None;
+            }
+            let row: CompiledHints = std::rc::Rc::new(data.hints_collection.iter_hints()
+                .map(|hint| Box::new(self.hints[&hint.code].clone()) as Box<dyn Any>).collect());
+            tables.push((Arc::downgrade(&class.0), row.clone()));
+            Some(row)
+        })
+    }
+
     fn execute_hint(
         &mut self,
         vm: &mut VirtualMachine,

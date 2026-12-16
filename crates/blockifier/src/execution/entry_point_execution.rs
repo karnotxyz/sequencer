@@ -196,7 +196,7 @@ pub fn initialize_execution_context_with_runner_mode<'a>(
 
     // Instantiate syscall handler.
     let initial_syscall_ptr = runner.vm.add_memory_segment();
-    let syscall_handler = SyscallHintProcessor::new(
+    let mut syscall_handler = SyscallHintProcessor::new(
         state,
         context,
         initial_syscall_ptr,
@@ -204,6 +204,8 @@ pub fn initialize_execution_context_with_runner_mode<'a>(
         &compiled_class.hints,
         read_only_segments,
     );
+
+    syscall_handler.bind_program(compiled_class);
 
     Ok(VmExecutionContext {
         runner,

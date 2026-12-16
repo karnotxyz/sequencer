@@ -435,3 +435,6 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 as_conversions = "warn"
 await_holding_lock = "warn"
 await_holding_refcell_ref = "warn"
+
+[patch.crates-io]
+cairo-vm = { git = "https://github.com/karnotxyz/cairo-vm", rev = "7a8936eaf57f42d44455d8daedede7003d000f88" }
