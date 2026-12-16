@@ -254,7 +254,7 @@ cairo-lang-sierra = "=2.19.6"
 cairo-lang-sierra-to-casm = "=2.19.6"
 cairo-lang-starknet-classes = "=2.19.6"
 cairo-lang-utils = "=2.19.6"
-cairo-native = { version = "=0.9.0-rc.9", git = "https://github.com/karnotxyz/cairo_native", rev = "f70d2d504d4bd37cbe6502102abaaf80ab0f1017" }
+cairo-native = { version = "=0.9.0-rc.9", git = "https://github.com/karnotxyz/cairo_native", rev = "05115b6552dade96fdba5b8c135852f6d46d7b02" }
 cairo-program-runner-lib = "1.1.0"
 cairo-vm = "3.2.0"
 camelpaste = "0.1.0"
