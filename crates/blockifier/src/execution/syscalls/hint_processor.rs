@@ -822,9 +822,12 @@ impl HintProcessorLogic for SyscallHintProcessor<'_> {
         // via Arc::get_mut. Never cache a VM, syscall result or state read.
         let class = self.program_class?;
         let data = &program.shared_program_data;
-        if !Arc::ptr_eq(data, &class.program.shared_program_data)
-            || !(64..=8192).contains(&data.hints_collection.hints.len())
-        {
+        // Keep the previous aggregate limit (8 x 8192 hints per thread).
+        // Size the cache by actual entries so both short utility programs and
+        // larger contracts can reuse the same immutable compiled hints.
+        const MAX_HINTS: usize = 8 * 8192;
+        let count = data.hints_collection.hints.len();
+        if !Arc::ptr_eq(data, &class.program.shared_program_data) || !(1..=MAX_HINTS).contains(&count) {
             return None;
         }
         TABLES.with(|tables| {
@@ -833,7 +836,7 @@ impl HintProcessorLogic for SyscallHintProcessor<'_> {
                 return Some(row.clone());
             }
             tables.retain(|(source, _)| source.strong_count() != 0);
-            if tables.len() >= 8 {
+            if tables.len() >= 32 || tables.iter().map(|(_, row)| row.len()).sum::<usize>() > MAX_HINTS - count {
                 return None;
             }
             let row: CompiledHints = std::rc::Rc::new(data.hints_collection.iter_hints()
