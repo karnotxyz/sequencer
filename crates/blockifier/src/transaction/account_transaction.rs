@@ -237,7 +237,7 @@ impl AccountTransaction {
     fn validate_proof_block_number(
         proof_block_number: u64,
         current_block_number: BlockNumber,
-        stored_block_hash_buffer: u8,
+        stored_block_hash_buffer: u16,
     ) -> TransactionPreValidationResult<()> {
         // Proof block must be old enough to have a stored block hash.
         // Use the same versioned buffer as the get_block_hash syscall and block preprocessing.

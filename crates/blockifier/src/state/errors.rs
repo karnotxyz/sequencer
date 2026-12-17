@@ -20,7 +20,7 @@ pub enum StateError {
     )]
     OldBlockHashNotProvided,
     #[error("A block hash must be provided for block number >= {buffer}.")]
-    OldBlockHashNotProvidedForBuffer { buffer: u8 },
+    OldBlockHashNotProvidedForBuffer { buffer: u16 },
     #[error("Cannot deploy contract at address 0.")]
     OutOfRangeContractAddress,
     #[error(transparent)]

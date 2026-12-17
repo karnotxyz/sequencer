@@ -59,17 +59,17 @@ fn pre_process_block_uses_configured_hash_window() {
 
     let mut state = CachedState::new(DictStateReader::default());
     let mut os_constants = VersionedConstants::create_for_testing().os_constants;
-    std::sync::Arc::make_mut(&mut os_constants).stored_block_hash_buffer = 50;
-    assert!(pre_process_block(&mut state, None, BlockNumber(49), &os_constants).is_ok());
+    std::sync::Arc::make_mut(&mut os_constants).stored_block_hash_buffer = 512;
+    assert!(pre_process_block(&mut state, None, BlockNumber(511), &os_constants).is_ok());
     assert!(matches!(
-        pre_process_block(&mut state, None, BlockNumber(50), &os_constants),
-        Err(StateError::OldBlockHashNotProvidedForBuffer { buffer: 50 })
+        pre_process_block(&mut state, None, BlockNumber(512), &os_constants),
+        Err(StateError::OldBlockHashNotProvidedForBuffer { buffer: 512 })
     ));
     let hash = felt!(66_u64);
     pre_process_block(
         &mut state,
         Some(BlockHashAndNumber { number: BlockNumber(0), hash: BlockHash(hash) }),
-        BlockNumber(50),
+        BlockNumber(512),
         &os_constants,
     )
     .unwrap();

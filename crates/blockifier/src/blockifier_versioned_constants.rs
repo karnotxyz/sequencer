@@ -165,7 +165,7 @@ pub struct RawOsConstants {
     pub nop_entry_point_offset: i8,
     pub os_contract_addresses: OsContractAddresses,
     pub sierra_array_len_bound: u64,
-    pub stored_block_hash_buffer: u8,
+    pub stored_block_hash_buffer: u16,
 
     // Deprecated contract logic support.
     pub v1_bound_accounts_cairo0: Vec<ClassHash>,
@@ -1189,7 +1189,7 @@ pub struct OsConstants {
     pub nop_entry_point_offset: i8,
     pub os_contract_addresses: OsContractAddresses,
     pub sierra_array_len_bound: u64,
-    pub stored_block_hash_buffer: u8,
+    pub stored_block_hash_buffer: u16,
 
     // Entry point type identifiers (in the OS).
     pub entry_point_type_constructor: u8,
